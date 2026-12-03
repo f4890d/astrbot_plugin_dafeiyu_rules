@@ -25,10 +25,26 @@ from astrbot.api.star import Context, Star
 from astrbot.core.config.astrbot_config import AstrBotConfig
 
 try:
-    from .rules_core import channel_line, channel_name, parse_rules, render, select
+    from .rules_core import (
+        channel_line,
+        channel_name,
+        parse_rules,
+        render,
+        select,
+        topic_hint,
+        who_line,
+    )
 except ImportError:  # 单独跑测试时按脚本导入
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from rules_core import channel_line, channel_name, parse_rules, render, select
+    from rules_core import (  # type: ignore[no-redef]
+        channel_line,
+        channel_name,
+        parse_rules,
+        render,
+        select,
+        topic_hint,
+        who_line,
+    )
 
 PLUGIN_NAME = "astrbot_plugin_dafeiyu_rules"
 def _now_hm() -> str:
@@ -52,6 +68,8 @@ class DafeiyuRules(Star):
         self._errors = []
         self._last_logged = None
         self._last_channel_logged = None
+        self._last_topic_logged = None
+        self._last_who_logged = None
         self._reload()
 
     # ---------- 配置 ----------
@@ -140,6 +158,40 @@ class DafeiyuRules(Star):
             return value.strip().lower() not in ("", "0", "false", "no", "off", "关")
         return bool(value)
 
+    def _topic_enabled(self) -> bool:
+        value = self._get("inject_topic_hint", True)
+        if isinstance(value, str):
+            return value.strip().lower() not in ("", "0", "false", "no", "off", "关")
+        return bool(value)
+
+    def _who_enabled(self) -> bool:
+        value = self._get("inject_who", True)
+        if isinstance(value, str):
+            return value.strip().lower() not in ("", "0", "false", "no", "off", "关")
+        return bool(value)
+
+    def _owner_ids(self) -> list[str]:
+        """认人的号：配置里逗号/空格分开，但只认纯数字，别把别的写进去。"""
+        raw = str(self._get("owner_ids", "") or "")
+        ids = []
+        for part in raw.replace("，", ",").replace(" ", ",").split(","):
+            part = part.strip()
+            if part.isdigit():
+                ids.append(part)
+        return ids
+
+    def _sender_id(self, event) -> str:
+        try:
+            return str(event.get_sender_id() or "").strip()
+        except Exception:  # noqa: BLE001
+            return ""
+
+    def _build_who_block(self, event) -> str:
+        """按 sender 号判断这句是主人还是别人。单独拆出来方便测。"""
+        if not self._who_enabled():
+            return ""
+        return who_line(self._sender_id(event), self._owner_ids(), self._is_group(event))
+
     def _platform_name(self, event) -> str:
         try:
             return str(event.get_platform_name() or "")
@@ -196,6 +248,35 @@ class DafeiyuRules(Star):
                     )
                 except Exception as exc:  # noqa: BLE001
                     logger.warning(f"[rules-debug] 读工具失败：{exc}")
+
+            # 认人：按号核对，防高仿昵称
+            who = self._build_who_block(event)
+            if who and getattr(event, "_dafeiyu_who_block", None) != who:
+                event._dafeiyu_who_block = who  # type: ignore[attr-defined]
+                base2 = getattr(req, "system_prompt", "") or ""
+                if who not in base2:
+                    req.system_prompt = f"{base2}\n\n{who}" if base2 else who
+                if who != self._last_who_logged:
+                    self._last_who_logged = who
+                    logger.info(f"[rules] 认人提示已注入（{len(who)} 字）")
+
+            # 话题提示：按这轮主人说的话，补一句「该用哪个工具」
+            if not self._topic_enabled():
+                return
+            text = str(getattr(event, "message_str", "") or "")
+            hint = topic_hint(text)
+            if not hint:
+                return
+            if getattr(event, "_dafeiyu_topic_block", None) == hint:
+                return
+            event._dafeiyu_topic_block = hint  # type: ignore[attr-defined]
+            base = getattr(req, "system_prompt", "") or ""
+            if hint in base:
+                return
+            req.system_prompt = f"{base}\n\n{hint}" if base else hint
+            if hint != self._last_topic_logged:
+                self._last_topic_logged = hint
+                logger.info(f"[rules] 话题提示已注入（{len(hint)} 字）")
         except Exception as exc:  # noqa: BLE001
             logger.warning(f"[rules] 渠道提示注入失败，跳过这轮：{exc}")
 

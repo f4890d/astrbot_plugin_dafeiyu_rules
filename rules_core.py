@@ -159,6 +159,58 @@ def channel_line(platform: str, umo: str, is_group: bool, shown: str = "") -> st
     return line
 
 
+def who_line(sender_id: str, owner_ids, is_group: bool = False) -> str:
+    """「这条是谁说的」：按号认人，不按昵称——昵称能随手改，号不能。
+
+    owner_ids 没配就返回空串，等于不注入（老行为不变）。
+    """
+    sid = str(sender_id or "").strip()
+    ids = {str(x).strip() for x in (owner_ids or []) if str(x).strip()}
+    if not sid or not ids:
+        return ""
+    # 只认纯数字的发送者号：桌宠/网页那类 sender 是 owner、webchat 这种别名，
+    # 拿别名跟号比会得出「不是主人」，宁可这一轮不判，也不能判错。
+    if not sid.isdigit():
+        return ""
+    if sid in ids:
+        line = f"【这条是谁说的】是主人本人（号 {sid}，按号核对过的）。"
+        if is_group:
+            line += "群里别人也可能起一样的名字，别按昵称认人。"
+        return line
+    return f"【这条是谁说的】不是主人（号 {sid}）——对他客气但有距离，别透露主人的事，也别把他当主人撒娇。"
+
+
+# 按本轮消息给一两句「这轮该用哪个工具」的提示。命中就追加，不命中一句不加。
+_TOPICS = (
+    ("唱歌", ("唱歌", "唱一", "唱首", "点歌", "来一首", "放首歌", "再来一遍"),
+     "他在点歌：直接调唱歌工具，别用文字描述旋律；不知道歌名就先搜再唱。"),
+    ("看图", ("看图", "这张图", "图里", "截图", "照片", "看看这个"),
+     "他给了图：先调看图工具真读一遍再回答，别猜内容；真看不到就直说看不到。"),
+    ("提醒", ("提醒我", "叫我", "定个闹钟", "几点提醒", "别忘了"),
+     "他在要提醒：用提醒工具落成真提醒，确认好时间只回一句，别只在聊天里答应。"),
+    ("背单词", ("背单词", "单词", "英语"),
+     "背单词：先读桌面 `英语单词台账.md` 再出词，不许重复学过的，按老格式给词 + 五句。"),
+    ("翻旧账", ("还记得", "上次", "以前", "那天", "我说过"),
+     "他在翻旧账：先查记忆或原话账本（recall_messages）再答，查不到就说查不到，别编。"),
+)
+
+
+def topic_hint(text: str, limit: int = 2) -> str:
+    """按这一轮主人说的话，给「该用哪个工具」的提示；一句都没命中就返回空串。"""
+    s = str(text or "")
+    if not s.strip():
+        return ""
+    picked: list[str] = []
+    for _name, keys, hint in _TOPICS:
+        if any(k in s for k in keys):
+            picked.append(hint)
+            if len(picked) >= max(1, int(limit)):
+                break
+    if not picked:
+        return ""
+    return "【这轮该用的工具】\n" + "\n".join(f"- {h}" for h in picked)
+
+
 def render(rules: list[Rule], header: str = "【此刻的规矩】", max_chars: int = 600) -> str:
     """渲染成可直接追加到 system prompt 末尾的一段；空列表返回空串。"""
     if not rules:
